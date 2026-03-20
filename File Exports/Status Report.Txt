@@ -1,0 +1,20 @@
+Output: Gerber Files
+Type  : Gerber
+From  : Variant [[No Variations]] of Project [ESP32_EKG.PrjPcb]
+   Generated File[EKG.GTO]
+   Generated File[EKG.GTP]
+   Generated File[EKG.GTS]
+   Generated File[EKG.GTL]
+   Generated File[EKG.GBL]
+   Generated File[EKG.GBS]
+   Generated File[EKG.GBP]
+   Generated File[EKG.GBO]
+   Generated File[EKG.GM]
+   Generated File[EKG.EXTREP]
+   Generated File[EKG.REP]
+
+
+Files Generated   : 11
+Documents Printed : 0
+
+Finished Output Generation At 5:20:53 PM On 1/17/2026

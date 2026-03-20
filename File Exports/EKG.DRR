@@ -1,0 +1,24 @@
+----------------------------------------------------------------------------------------------------------------------------------
+NCDrill File Report For: EKG.PcbDoc   1/17/2026  5:07:06 PM
+----------------------------------------------------------------------------------------------------------------------------------
+
+Layer Pair : Top Layer to Bottom Layer
+ASCII Plated RoundHoles File : EKG-RoundHoles-Plated.TXT
+ASCII Plated SlotHoles File : EKG-SlotHoles-Plated.TXT
+
+Tool       Hole Size               Hole Tolerance               Hole Type       Hole Count   Plated         Tool Travel
+----------------------------------------------------------------------------------------------------------------------------------
+T1      12mil (0.305mm)                                           Round             109       PTH        13.15inch (333.99mm)
+T2      16mil (0.4mm)                                             Round             16        PTH        0.52inch (13.25mm)
+T3      24mil (0.6mm)                                             Slot              4         PTH        1.88inch (47.63mm)
+T4      30mil (0.762mm)                                           Round             3         PTH        0.20inch (5.08mm)
+T5      32mil (0.813mm)                                           Round             8         PTH        0.90inch (22.86mm)
+T6      35mil (0.889mm)                                           Round             8         PTH        0.90inch (22.86mm)
+T7      39mil (0.991mm)                                           Round             1         PTH        0.00inch (0.00mm)
+T8      39mil (1mm)                                               Round             3         PTH        0.35inch (8.91mm)
+T9      43mil (1.1mm)                                             Round             5         PTH        0.40inch (10.16mm)
+T10     108mil (2.75mm)                                           Round             4         PTH        4.33inch (109.98mm)
+----------------------------------------------------------------------------------------------------------------------------------
+Totals                                                                              161
+
+Total Processing Time (hh:mm:ss) : 00:00:00
