@@ -35,8 +35,9 @@
 // so we read exactly when data is ready. True rate is ~860 SPS; use 860 for
 // accurate BPM math (vs the old polled ~500 SPS estimate).
 #define SAMPLE_RATE      860    // Matches ADS1115 860SPS data rate
-#define CAPTURE_TIME       2    // Seconds per capture window
-#define TOTAL_SAMPLES   (SAMPLE_RATE * CAPTURE_TIME)   // 1000 samples
+#define CAPTURE_TIME       2    // Seconds of data shown on screen
+#define TOTAL_SAMPLES   (SAMPLE_RATE * CAPTURE_TIME)   // 1720 samples
+#define REFRESH_SAMPLES  172    // Refresh display every ~200ms (860 * 0.2)
 
 // ---- Display Scaling --------------------------------------------------------
 #define SCREEN_W SCREEN_WIDTH
@@ -51,17 +52,19 @@ uint8_t currentZoom = 1;   // Start at 4x zoom
 Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, -1);
 Adafruit_ADS1115 ads;
 
-// ---- Sample Buffer ----------------------------------------------------------
-// 1000 x int16_t = 2 kB — fine for ESP32-C3's 400 kB SRAM
-static int16_t  sampleBuffer[TOTAL_SAMPLES];
-static uint8_t  displayBuffer[SCREEN_W];  // y-pixel per column
+// ---- Sample Buffer (circular) -----------------------------------------------
+// 1720 x int16_t ≈ 3.4 kB — fine for ESP32-C3's 400 kB SRAM
+static int16_t  sampleBuffer[TOTAL_SAMPLES];   // Circular buffer
+static int16_t  linearBuffer[TOTAL_SAMPLES];   // Linearised copy for display/BPM
+static uint8_t  displayBuffer[SCREEN_W];        // y-pixel per column
 
 // ---- State ------------------------------------------------------------------
-volatile uint32_t sampleIndex    = 0;
-volatile bool     captureComplete = false;
-volatile bool     capturing       = false;
-volatile bool     adsDataReady    = false;   // Set by ALERT/RDY ISR
-float             currentBPM      = 0.0f;
+volatile uint32_t writePos           = 0;       // Next write position in circular buffer
+volatile uint32_t totalCollected     = 0;       // Total samples collected since boot
+volatile uint32_t samplesSinceRefresh = 0;      // Samples since last display refresh
+volatile bool     refreshNeeded      = false;   // Set when REFRESH_SAMPLES collected
+volatile bool     adsDataReady       = false;   // Set by ALERT/RDY ISR
+float             currentBPM         = 0.0f;
 
 // ISR: fires on falling edge of ADS1115 ALERT/RDY pin when conversion is done
 void IRAM_ATTR onADSDataReady() {
@@ -132,10 +135,9 @@ void demo_playback() {
 // =============================================================================
 
 // ---- Forward declarations ---------------------------------------------------
-void startCapture();
 void processAndDisplay();
+void lineariseSamples();
 void calculateBPM();
-uint32_t findMainPeak();
 void drawZoomIndicator();
 
 // =============================================================================
@@ -235,8 +237,10 @@ void setup() {
         displayBuffer[i] = SCREEN_H / 2;
     }
 
-    // --- Start first capture -------------------------------------------------
-    startCapture();
+    // --- Initialise circular buffer to zero (baseline) -----------------------
+    for (uint32_t i = 0; i < TOTAL_SAMPLES; i++) {
+        sampleBuffer[i] = zeroADC;
+    }
 }
 
 // =============================================================================
@@ -265,61 +269,46 @@ void loop() {
     }
     lastBtn7 = btn7Now;
 
-    // ---- Capture samples via ADS1115 ----------------------------------------
+    // ---- Continuously capture into circular buffer --------------------------
     // ALERT/RDY ISR sets adsDataReady after each conversion (~860 SPS).
-    // We read the result only when the pin has signalled — no busy-wait needed.
-    if (capturing && adsDataReady) {
+    if (adsDataReady) {
         adsDataReady = false;
         int16_t raw = ads.getLastConversionResults();
-        sampleBuffer[sampleIndex++] = raw;
-
-        if (sampleIndex >= TOTAL_SAMPLES) {
-            captureComplete = true;
-            capturing       = false;
-        }
+        sampleBuffer[writePos] = raw;
+        writePos = (writePos + 1) % TOTAL_SAMPLES;
+        totalCollected++;
+        samplesSinceRefresh++;
 
         // Blink LED every half-second worth of samples
-        if (sampleIndex % (SAMPLE_RATE / 2) == 0) {
+        if (totalCollected % (SAMPLE_RATE / 2) == 0) {
             digitalWrite(LED1, !digitalRead(LED1));
         }
-    }
 
-    // ---- Process & display when a full window is ready ----------------------
-    if (captureComplete) {
-        captureComplete = false;
-        processAndDisplay();
-        startCapture();
-    }
-
-    // ---- Uncomment the next two lines to use the demo waveform instead ------
-    // demo_playback();
-    // if (captureComplete) { captureComplete = false; processAndDisplay(); }
-}
-
-// =============================================================================
-void startCapture() {
-    sampleIndex    = 0;
-    captureComplete = false;
-    adsDataReady   = false;
-    capturing      = true;
-    // Continuous mode keeps running; just reset our counters.
-    // If you need to re-sync, uncomment the line below:
-    // ads.startADCReading(ADS_CHANNEL, /*continuous=*/true);
-}
-
-// =============================================================================
-// Find the sample index of the highest peak (used to centre the display window)
-uint32_t findMainPeak() {
-    int16_t  maxVal = INT16_MIN;
-    uint32_t maxIdx = TOTAL_SAMPLES / 2;
-
-    for (uint32_t i = 0; i < TOTAL_SAMPLES; i++) {
-        if (sampleBuffer[i] > maxVal) {
-            maxVal = sampleBuffer[i];
-            maxIdx = i;
+        // Trigger display refresh every ~200ms
+        if (samplesSinceRefresh >= REFRESH_SAMPLES) {
+            samplesSinceRefresh = 0;
+            refreshNeeded = true;
         }
     }
-    return maxIdx;
+
+    // ---- Refresh display every ~200ms ---------------------------------------
+    if (refreshNeeded) {
+        refreshNeeded = false;
+        lineariseSamples();
+        processAndDisplay();
+    }
+}
+
+// =============================================================================
+// Copy the circular buffer into linearBuffer[] in chronological order
+// (oldest sample first → newest sample last)
+void lineariseSamples() {
+    // writePos points to the NEXT write position = oldest sample
+    uint32_t readPos = writePos;
+    for (uint32_t i = 0; i < TOTAL_SAMPLES; i++) {
+        linearBuffer[i] = sampleBuffer[readPos];
+        readPos = (readPos + 1) % TOTAL_SAMPLES;
+    }
 }
 
 // =============================================================================
@@ -338,14 +327,15 @@ void calculateBPM() {
     const uint32_t minPeakDist = (uint32_t)(SAMPLE_RATE * 0.2f);
     uint32_t lastPeak          = 0;
 
+    // Scan the linearised buffer (chronological order)
     for (uint32_t i = 0; i < TOTAL_SAMPLES && peakCount < 50; i++) {
-        if (sampleBuffer[i] > threshold) {
+        if (linearBuffer[i] > threshold) {
             if (!inPeak) {
                 inPeak      = true;
-                peakMax     = sampleBuffer[i];
+                peakMax     = linearBuffer[i];
                 peakMaxIdx  = i;
-            } else if (sampleBuffer[i] > peakMax) {
-                peakMax    = sampleBuffer[i];
+            } else if (linearBuffer[i] > peakMax) {
+                peakMax    = linearBuffer[i];
                 peakMaxIdx = i;
             }
         } else if (inPeak) {
@@ -374,19 +364,12 @@ void calculateBPM() {
 
 // =============================================================================
 void processAndDisplay() {
-    // Locate the dominant peak and calculate heart rate
-    uint32_t peakIdx = findMainPeak();
+    // Calculate heart rate from the linearised buffer
     calculateBPM();
 
-    // --- Down-sample into displayBuffer (one y-pixel per screen column) ------
-    int32_t samplesPerPixel = TOTAL_SAMPLES / SCREEN_W;  // = 1000/128 ≈ 7
-
-    // Centre the display window on the detected peak
-    int32_t startSample = (int32_t)peakIdx - (SCREEN_W / 2) * samplesPerPixel;
-    if (startSample < 0) startSample = 0;
-    if (startSample + SCREEN_W * samplesPerPixel > (int32_t)TOTAL_SAMPLES) {
-        startSample = TOTAL_SAMPLES - SCREEN_W * samplesPerPixel;
-    }
+    // --- Down-sample linearBuffer into displayBuffer -------------------------
+    // Show all TOTAL_SAMPLES across SCREEN_W columns (rolling window)
+    int32_t samplesPerPixel = TOTAL_SAMPLES / SCREEN_W;  // = 1720/128 ≈ 13
 
     // SSD1306 waveform area: rows 0 … SCREEN_H-12 (bottom 12px = status bar)
     const int waveTop    = 0;
@@ -395,14 +378,14 @@ void processAndDisplay() {
     const int centreY    = waveTop + waveH / 2;    // 26 px from top
 
     for (int x = 0; x < SCREEN_W; x++) {
-        int32_t  sStart = startSample + x * samplesPerPixel;
+        int32_t  sStart = x * samplesPerPixel;
         int32_t  sEnd   = sStart + samplesPerPixel;
 
         // Average the samples that fall in this pixel column
         long sum = 0;
         int  cnt = 0;
         for (int32_t s = sStart; s < sEnd && s < (int32_t)TOTAL_SAMPLES; s++) {
-            sum += sampleBuffer[s];
+            sum += linearBuffer[s];
             cnt++;
         }
         int16_t avg = (cnt > 0) ? (int16_t)(sum / cnt) : zeroADC;
@@ -461,8 +444,8 @@ void processAndDisplay() {
 
     display.display();
 
-    Serial.printf("BPM: %.1f | Peak idx: %lu | Zoom: %s\n",
-                  currentBPM, peakIdx, ZOOM_LABELS[currentZoom]);
+    Serial.printf("BPM: %.1f | Zoom: %s\n",
+                  currentBPM, ZOOM_LABELS[currentZoom]);
 }
 
 // =============================================================================
